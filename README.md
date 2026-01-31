@@ -58,7 +58,7 @@ village-medicine-assistant/
 
 1. Clone the repository:
 ```bash
-git clone https://github.com/shanmukh-025/MedAssist_AI.git
+git clone https://github.com/MerugaVarun/Medi_Assist_AI.git
 cd village-medicine-assistant
 ```
 
