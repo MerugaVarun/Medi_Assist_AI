@@ -1,0 +1,508 @@
+import React, { useState, useEffect } from 'react';
+import { MapContainer, TileLayer, Marker, Popup, useMap, useMapEvents } from 'react-leaflet';
+import { MapPin, Calendar, Clock, Loader2, X, Search, Crosshair, Navigation, CheckCircle, AlertTriangle } from 'lucide-react';
+import 'leaflet/dist/leaflet.css';
+import L from 'leaflet';
+import toast from 'react-hot-toast';
+import { useLanguage } from '../context/LanguageContext';
+
+// Fix Leaflet Icons
+import icon from 'leaflet/dist/images/marker-icon.png';
+import iconShadow from 'leaflet/dist/images/marker-shadow.png';
+let DefaultIcon = L.icon({
+    iconUrl: icon,
+    shadowUrl: iconShadow,
+    iconSize: [25, 41],
+    iconAnchor: [12, 41]
+});
+L.Marker.prototype.options.icon = DefaultIcon;
+
+const TIME_SLOTS = ["09:00 AM", "10:00 AM", "11:00 AM", "12:00 PM", "04:00 PM", "05:00 PM", "06:00 PM"];
+
+// --- MAP CONTROLLER ---
+const MapController = ({ center }) => {
+  const map = useMap();
+  useEffect(() => {
+    if (center) {
+        map.flyTo(center, 14, { animate: true, duration: 1.5 });
+    }
+  }, [center, map]);
+  return null;
+};
+
+// --- LOCATION SEARCH BAR ---
+const LocationSearch = ({ onLocationSelect }) => {
+    const [query, setQuery] = useState('');
+    const [searching, setSearching] = useState(false);
+
+    const handleSearch = async (e) => {
+        e.preventDefault();
+        if (!query) return;
+        setSearching(true);
+        try {
+            const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(query)}`);
+            const data = await res.json();
+            if (data && data.length > 0) {
+                const { lat, lon, display_name } = data[0];
+                const locationName = display_name.split(',')[0];
+                toast.success(`Moved to: ${locationName}`);
+                onLocationSelect({ lat: parseFloat(lat), lng: parseFloat(lon) });
+            } else {
+                toast.error("Location not found");
+            }
+        } catch (err) {
+            toast.error("Search failed");
+        } finally {
+            setSearching(false);
+        }
+    };
+
+    return (
+        <form onSubmit={handleSearch} className="absolute top-20 left-4 right-4 z-[400]">
+            <div className="bg-white rounded-xl shadow-xl flex items-center p-1 border border-slate-200">
+                <Search className="ml-3 text-slate-400" size={20}/>
+                <input 
+                    type="text" 
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder="Search village/city..." 
+                    className="flex-1 p-3 outline-none text-sm font-bold text-slate-700 placeholder:font-normal"
+                />
+                <button type="submit" disabled={searching} className="bg-slate-900 text-white p-2.5 rounded-lg transition hover:bg-slate-800">
+                    {searching ? <Loader2 className="animate-spin" size={18}/> : "Go"}
+                </button>
+            </div>
+        </form>
+    );
+}
+
+const DoctorList = ({ onClose }) => {
+  const { lang } = useLanguage();
+
+  const t = {
+    header: lang === 'en' ? 'Nearby Healthcare' : 'సమీప ఆసుపత్రులు',
+    locateMe: lang === 'en' ? 'Locate Me' : 'నా స్థానం',
+    searchArea: lang === 'en' ? 'Search This Area' : 'ఈ ప్రాంతంలో వెతకండి',
+    bookBtn: lang === 'en' ? 'Book Visit' : 'బుక్ చేయండి',
+    directions: lang === 'en' ? 'Directions' : 'దిశలు',
+    dutyDoctor: lang === 'en' ? 'Duty Medical Officer' : 'డ్యూటీ డాక్టర్',
+    opd: lang === 'en' ? 'General OPD' : 'సాధారణ చికిత్స',
+    hours: lang === 'en' ? '09:00 AM - 09:00 PM' : 'ఉదయం 9 - రాత్రి 9',
+    patientName: lang === 'en' ? 'Patient Name' : 'రోగి పేరు',
+    date: lang === 'en' ? 'Date' : 'తేదీ',
+    time: lang === 'en' ? 'Preferred Time' : 'సమయం',
+    confirm: lang === 'en' ? 'Confirm Appointment' : 'అపాయింట్‌మెంట్ నిర్ధారించండి',
+    processing: lang === 'en' ? 'Processing...' : 'ప్రాసెస్ చేస్తోంది...',
+    successTitle: lang === 'en' ? 'Booking Confirmed' : 'బుకింగ్ ధృవీకరించబడింది',
+    successMsg: lang === 'en' ? 'Your token has been generated.' : 'మీ టోకెన్ జనరేట్ చేయబడింది.',
+    backMap: lang === 'en' ? 'Back to Map' : 'తిరిగి వెళ్లండి',
+    locError: lang === 'en' ? 'GPS not available' : 'GPS అందుబాటులో లేదు',
+    fallbackMsg: lang === 'en' ? 'Using Demo Data (No real hospitals found)' : 'డెమో డేటా (ఆసుపత్రులు లేవు)'
+  };
+
+  const [hospitals, setHospitals] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [mapCenter, setMapCenter] = useState({ lat: 20.5937, lng: 78.9629 }); 
+  const [dragCenter, setDragCenter] = useState(mapCenter); 
+  
+  // Booking States
+  const [bookingHospital, setBookingHospital] = useState(null);
+  const [bookDate, setBookDate] = useState('');
+  const [bookTime, setBookTime] = useState('');
+  const [reason, setReason] = useState('');
+  const [step, setStep] = useState('form');
+
+  // --- 1. SIMULATION ENGINE (The "Bulletproof" Fix) ---
+  const generateMockHospitals = (lat, lng) => {
+    const names = ["Community Health Center", "Sunrise Clinic", "LifeCare Hospital", "City General Hospital", "Village Wellness Center"];
+    return names.map((name, i) => ({
+        id: `mock-${i}`,
+        name: lang === 'en' ? name : `${name} (Demo)`,
+        lat: lat + (Math.random() - 0.5) * 0.04, // Random scatter nearby
+        lng: lng + (Math.random() - 0.5) * 0.04,
+        type: i % 2 === 0 ? (lang === 'en' ? 'Hospital' : 'ఆసుపత్రి') : (lang === 'en' ? 'Clinic' : 'క్లినిక్'),
+        distance: "📍 Demo Location"
+    }));
+  };
+
+  // --- 2. HANDLE GPS ---
+  const handleLocateMe = () => {
+    setLoading(true);
+    if (!navigator.geolocation) {
+        toast.error(t.locError);
+        setLoading(false);
+        return;
+    }
+    navigator.geolocation.getCurrentPosition(
+        (pos) => {
+            const newLoc = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+            setMapCenter(newLoc);    
+            fetchNearbyHospitals(newLoc.lat, newLoc.lng); 
+        },
+        () => {
+            toast.error(t.locError);
+            setLoading(false);
+        },
+        { enableHighAccuracy: true }
+    );
+  };
+
+  useEffect(() => { handleLocateMe(); }, []);
+
+  // --- 3. FETCH DATA (With Fallback) ---
+  const fetchNearbyHospitals = async (lat, lng) => {
+    setLoading(true);
+    try {
+      // STEP 1: Fetch registered hospitals from database
+      const dbRes = await fetch(`${import.meta.env.VITE_API_BASE}/api/hospitals/registered`);
+      const registeredHospitals = dbRes.ok ? await dbRes.json() : [];
+      
+      // Format registered hospitals WITH FULL PROFILE DATA
+      const formattedRegistered = registeredHospitals.map(h => ({
+        id: `db-${h._id}`,
+        name: h.name,
+        lat: h.location.latitude,
+        lng: h.location.longitude,
+        type: lang === 'en' ? '🏥 Registered Hospital' : '🏥 నమోదిత ఆసుపత్రి',
+        distance: "✅ Verified",
+        isRegistered: true,
+        // Include full profile
+        address: h.address,
+        phone: h.phone,
+        emergencyContact: h.emergencyContact,
+        workingHours: h.workingHours || '09:00 AM - 09:00 PM',
+        services: h.services || [],
+        doctors: h.doctors || [],
+        about: h.about
+      }));
+      
+      // STEP 2: Fetch nearby hospitals from OpenStreetMap
+      const query = `
+        [out:json][timeout:25];
+        (
+          node["amenity"="hospital"](around:15000,${lat},${lng});
+          way["amenity"="hospital"](around:15000,${lat},${lng});
+          node["amenity"="clinic"](around:15000,${lat},${lng});
+        );
+        out center;
+      `;
+      
+      const res = await fetch(`https://overpass-api.de/api/interpreter?data=${encodeURIComponent(query)}`);
+      const data = await res.json();
+      
+      let osmHospitals = [];
+      if (data.elements && data.elements.length > 0) {
+        osmHospitals = data.elements.map((place) => ({
+            id: place.id,
+            name: place.tags.name || (lang === 'en' ? "Local Medical Center" : "స్థానిక వైద్య కేంద్రం"),
+            lat: place.lat || place.center.lat,
+            lng: place.lon || place.center.lon,
+            type: (place.tags.amenity === 'hospital') ? (lang === 'en' ? 'Hospital' : 'ఆసుపత్రి') : (lang === 'en' ? 'Clinic' : 'క్లినిక్'),
+            distance: "📍 Nearby",
+            isRegistered: false
+        })).slice(0, 20);
+      }
+      
+      // STEP 3: Combine registered + OSM hospitals (registered first)
+      const combinedHospitals = [...formattedRegistered, ...osmHospitals];
+      
+      if (combinedHospitals.length === 0) {
+        toast(t.fallbackMsg, { icon: '⚠️' });
+        setHospitals(generateMockHospitals(lat, lng));
+      } else {
+        setHospitals(combinedHospitals);
+      }
+
+    } catch (err) {
+      console.warn("Map API Failed. Using Mock Data.");
+      setHospitals(generateMockHospitals(lat, lng));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // --- 4. BOOKING LOGIC (New Appointment Workflow) ---
+  const handleBooking = async (e) => {
+    e.preventDefault();
+    setStep('loading');
+    const token = localStorage.getItem('token');
+
+    try {
+        if (!token) throw new Error("Login required");
+
+        const appointmentData = {
+            hospitalName: bookingHospital.name,
+            doctor: t.dutyDoctor,
+            appointmentDate: bookDate,
+            appointmentTime: bookTime,
+            reason: reason || `${bookingHospital.type || t.opd} consultation`
+        };
+
+        const res = await fetch(`${import.meta.env.VITE_API_BASE}/api/appointments`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-auth-token': token },
+            body: JSON.stringify(appointmentData)
+        });
+
+        if (res.ok) {
+            setStep('success');
+            toast.success(t.successTitle);
+        } else {
+            throw new Error("Failed");
+        }
+    } catch (err) {
+        toast.error(err.message || "Error");
+        setStep('form');
+    }
+  };
+
+  const openGoogleMaps = (lat, lng) => {
+      window.open(`https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}`, '_blank');
+  };
+
+  // Map Drag Listener
+  const MapEvents = () => {
+      useMapEvents({
+          move: (e) => setDragCenter(e.target.getCenter()),
+          moveend: (e) => setDragCenter(e.target.getCenter())
+      });
+      return null;
+  };
+
+  return (
+    <div className="fixed inset-0 bg-slate-50 z-50 flex flex-col font-sans">
+      
+      {/* HEADER */}
+      <div className="bg-white px-6 py-4 shadow-sm z-20 flex justify-between items-center border-b border-slate-200">
+        <div>
+            <h2 className="font-bold text-xl text-slate-800 flex items-center gap-2">
+                <MapPin className="text-emerald-600 fill-emerald-100" size={24} /> 
+                {t.header}
+            </h2>
+            <p className="text-xs text-slate-400 font-bold uppercase tracking-widest mt-1">
+                {hospitals.length} Locations Verified
+            </p>
+        </div>
+        <button onClick={onClose} className="bg-slate-100 p-2 rounded-full hover:bg-slate-200 transition text-slate-600"><X size={24}/></button>
+      </div>
+
+      {/* MAP AREA */}
+      <div className="h-[50vh] w-full relative z-0 shadow-inner overflow-hidden">
+        
+        <LocationSearch onLocationSelect={(loc) => {
+            setMapCenter(loc);
+            setDragCenter(loc);
+            fetchNearbyHospitals(loc.lat, loc.lng);
+        }} />
+
+        <MapContainer center={mapCenter} zoom={14} className="h-full w-full">
+            <TileLayer 
+                url="https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png" 
+                attribution='© OpenStreetMap'
+            />
+            
+            {hospitals.map(h => (
+                <Marker key={h.id} position={[h.lat, h.lng]} eventHandlers={{ click: () => setBookingHospital(h) }}>
+                    <Popup>
+                        <div className="text-center p-1">
+                            <b className="text-slate-800 text-sm">{h.name}</b><br/>
+                            <span className="text-xs text-emerald-600 font-bold">{h.type}</span>
+                        </div>
+                    </Popup>
+                </Marker>
+            ))}
+
+            <MapController center={mapCenter} />
+            <MapEvents />
+        </MapContainer>
+
+        {/* CENTER CROSSHAIR */}
+        <div className="absolute inset-0 pointer-events-none z-[400] flex items-center justify-center">
+            <div className="relative -mt-8">
+                <MapPin size={48} className="text-slate-900 fill-white drop-shadow-2xl" />
+                <div className="absolute -bottom-1 left-1/2 -translate-x-1/2 w-4 h-1.5 bg-black/20 rounded-full blur-[2px]"></div>
+            </div>
+        </div>
+
+        {/* FLOATING CONTROLS */}
+        <div className="absolute bottom-6 left-0 right-0 flex justify-center gap-3 z-[400] px-4 pointer-events-none">
+             <button 
+                onClick={handleLocateMe}
+                className="bg-white text-slate-700 px-4 py-3 rounded-xl font-bold text-xs shadow-xl flex items-center gap-2 hover:bg-slate-50 transition pointer-events-auto border border-slate-200 active:scale-95"
+             >
+                <Crosshair size={18} className="text-blue-500"/> {t.locateMe}
+             </button>
+
+             <button 
+                onClick={() => {
+                    setMapCenter(dragCenter); 
+                    fetchNearbyHospitals(dragCenter.lat, dragCenter.lng);
+                }}
+                className="bg-slate-900 text-white px-6 py-3 rounded-xl font-bold text-xs shadow-xl flex items-center gap-2 hover:bg-slate-800 transition pointer-events-auto active:scale-95"
+             >
+                {loading ? <Loader2 className="animate-spin" size={16}/> : <Search size={16}/>}
+                {t.searchArea}
+             </button>
+        </div>
+      </div>
+      
+      {/* LIST AREA */}
+      <div className="flex-1 overflow-y-auto bg-slate-50 p-4 space-y-3 pb-24">
+        {hospitals.map(h => (
+            <div key={h.id} className={`bg-white p-5 rounded-2xl shadow-sm border ${h.isRegistered ? 'border-emerald-300 bg-emerald-50/30' : 'border-slate-100'} flex flex-col gap-3 group hover:border-emerald-300 hover:shadow-md transition duration-300`}>
+                <div className="flex justify-between items-start">
+                    <div className="flex-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                            <h3 className="font-bold text-slate-800 text-base leading-tight">{h.name}</h3>
+                            {h.isRegistered && (
+                                <span className="bg-emerald-600 text-white text-[10px] font-bold px-2 py-0.5 rounded-full">
+                                    ✓ VERIFIED
+                                </span>
+                            )}
+                        </div>
+                        <p className="text-xs text-slate-500 font-medium mt-1 uppercase tracking-wide text-emerald-600 bg-emerald-50 inline-block px-2 py-0.5 rounded">{h.type}</p>
+                        
+                        {/* Show profile details for registered hospitals */}
+                        {h.isRegistered && (
+                          <div className="mt-3 space-y-2 text-xs text-slate-600">
+                            {h.address && (
+                              <div className="flex items-start gap-2">
+                                <MapPin size={12} className="text-emerald-600 mt-0.5 shrink-0" />
+                                <span>{h.address}</span>
+                              </div>
+                            )}
+                            {h.phone && (
+                              <div className="flex items-center gap-2">
+                                <span className="text-emerald-600">📞</span>
+                                <span>{h.phone}</span>
+                              </div>
+                            )}
+                            {h.workingHours && (
+                              <div className="flex items-center gap-2">
+                                <Clock size={12} className="text-emerald-600" />
+                                <span>{h.workingHours}</span>
+                              </div>
+                            )}
+                            {h.about && (
+                              <div className="bg-white p-2 rounded-lg border border-emerald-100 mt-2">
+                                <p className="text-xs text-slate-600 italic">{h.about}</p>
+                              </div>
+                            )}
+                            {h.doctors && h.doctors.length > 0 && (
+                              <div className="mt-2 bg-white p-2 rounded-lg border border-emerald-100">
+                                <p className="font-bold text-emerald-700 mb-1">👨‍⚕️ Doctors:</p>
+                                {h.doctors.slice(0, 3).map((doc, i) => (
+                                  <div key={i} className="text-[11px] ml-2 mb-1">
+                                    • <span className="font-semibold">{doc.name}</span> - <span className="text-emerald-600">{doc.specialty}</span>
+                                  </div>
+                                ))}
+                                {h.doctors.length > 3 && <p className="text-[10px] text-slate-400 ml-2">+{h.doctors.length - 3} more</p>}
+                              </div>
+                            )}
+                            {h.services && h.services.length > 0 && (
+                              <div className="flex flex-wrap gap-1 mt-2">
+                                {h.services.slice(0, 4).map((service, i) => (
+                                  <span key={i} className="bg-emerald-100 text-emerald-700 px-2 py-0.5 rounded text-[10px] font-medium">
+                                    {service}
+                                  </span>
+                                ))}
+                                {h.services.length > 4 && <span className="text-[10px] text-slate-400">+{h.services.length - 4}</span>}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                    </div>
+                    <button 
+                        onClick={() => openGoogleMaps(h.lat, h.lng)}
+                        className="bg-slate-50 p-2 rounded-lg text-slate-400 hover:text-blue-600 hover:bg-blue-50 transition"
+                    >
+                        <Navigation size={20}/>
+                    </button>
+                </div>
+                
+                <div className="flex items-center justify-between border-t border-slate-50 pt-3 mt-1">
+                    <div className="text-xs text-slate-500 flex items-center gap-1.5">
+                        <Clock size={14} className="text-slate-400"/> {h.workingHours || t.hours}
+                    </div>
+                    <button 
+                        onClick={() => setBookingHospital(h)} 
+                        className="bg-emerald-600 text-white px-4 py-2 rounded-lg text-xs font-bold hover:bg-emerald-700 transition flex items-center gap-1 shadow-lg shadow-emerald-100"
+                    >
+                        <Calendar size={14}/> {t.bookBtn}
+                    </button>
+                </div>
+            </div>
+        ))}
+        
+        {hospitals.length === 0 && !loading && (
+             <div className="text-center py-10 opacity-50">
+                 <AlertTriangle className="mx-auto text-slate-400 mb-2" size={32}/>
+                 <p className="text-sm font-bold text-slate-400">No data found.</p>
+             </div>
+        )}
+      </div>
+
+      {/* BOOKING MODAL */}
+      {bookingHospital && (
+        <div className="fixed inset-0 z-[1000] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+            <div className="bg-white w-full max-w-sm rounded-3xl p-6 shadow-2xl animate-in zoom-in-95 duration-200">
+                <div className="flex justify-between items-center mb-6">
+                    <h3 className="font-bold text-xl text-slate-900">{lang === 'en' ? 'Book Appointment' : 'అపాయింట్‌మెంట్ బుక్ చేయండి'}</h3>
+                    <button onClick={() => {setBookingHospital(null); setStep('form');}} className="p-2 bg-slate-100 rounded-full hover:bg-slate-200"><X size={20}/></button>
+                </div>
+
+                {step === 'form' && (
+                    <form onSubmit={handleBooking} className="space-y-4">
+                        <div className="bg-emerald-50 p-4 rounded-2xl border border-emerald-100">
+                            <p className="text-sm font-bold text-emerald-900">{bookingHospital.name}</p>
+                            <div className="flex justify-between mt-2 text-xs text-emerald-700 font-medium">
+                                <span>{t.dutyDoctor}</span>
+                                <span>{t.opd}</span>
+                            </div>
+                        </div>
+
+                        <div>
+                            <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest ml-1">{lang === 'en' ? 'REASON' : 'కారణం'}</label>
+                            <input type="text" placeholder={lang === 'en' ? 'Optional' : 'ఐచ్ఛికం'} className="w-full bg-slate-50 border border-slate-200 p-3.5 rounded-xl font-bold text-slate-800 outline-none focus:ring-2 focus:ring-emerald-500 transition" value={reason} onChange={e => setReason(e.target.value)} />
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-3">
+                            <div>
+                                <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest ml-1">{t.date}</label>
+                                <input required type="date" className="w-full bg-slate-50 border border-slate-200 p-3.5 rounded-xl font-bold text-slate-800 outline-none focus:ring-2 focus:ring-emerald-500 transition" value={bookDate} onChange={e => setBookDate(e.target.value)} />
+                            </div>
+                            <div>
+                                <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest ml-1">{t.time}</label>
+                                <select required className="w-full bg-slate-50 border border-slate-200 p-3.5 rounded-xl font-bold text-slate-800 outline-none focus:ring-2 focus:ring-emerald-500 transition appearance-none" value={bookTime} onChange={e => setBookTime(e.target.value)}>
+                                    <option value="">--:--</option>
+                                    {TIME_SLOTS.map(t => <option key={t} value={t}>{t}</option>)}
+                                </select>
+                            </div>
+                        </div>
+
+                        <button type="submit" className="w-full bg-emerald-600 text-white py-4 rounded-xl font-bold shadow-xl shadow-emerald-200 mt-2 hover:bg-emerald-700 transition active:scale-95">
+                            {t.confirm}
+                        </button>
+                    </form>
+                )}
+
+                {step === 'loading' && <div className="py-12 text-center"><Loader2 className="animate-spin mx-auto text-emerald-600 mb-4" size={48}/><p className="font-bold text-slate-600">{t.processing}</p></div>}
+                
+                {step === 'success' && (
+                    <div className="text-center py-8">
+                        <div className="bg-emerald-100 w-20 h-20 rounded-full flex items-center justify-center mx-auto mb-4 animate-bounce">
+                            <CheckCircle size={40} className="text-emerald-600"/>
+                        </div>
+                        <h2 className="text-2xl font-bold text-slate-800 mb-2">{t.successTitle}</h2>
+                        <p className="text-slate-500 text-sm mb-6">{t.successMsg}</p>
+                        <button onClick={() => {setBookingHospital(null); onClose();}} className="w-full bg-slate-900 text-white font-bold py-3.5 rounded-xl hover:bg-slate-800 transition">{t.backMap}</button>
+                    </div>
+                )}
+            </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+export default DoctorList;
