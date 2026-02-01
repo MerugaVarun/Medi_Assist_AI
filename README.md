@@ -52,7 +52,7 @@ village-medicine-assistant/
 ### Prerequisites
 - Node.js (v14 or higher)
 - npm or yarn
-- MongoDB instance (local or cloud)
+- MongoDB instance (local or cloud)(cluster)
 
 ### Installation
 
@@ -80,6 +80,7 @@ cd ..
 ```
 MONGODB_URI=your_mongodb_connection_string
 JWT_SECRET=your_jwt_secret_key
+GEMINI_API_KEY=your gemini API key
 PORT=5000
 ```
 
@@ -141,17 +142,17 @@ npm start          # Start the server in development mode
 npm run build      # Build for production
 ```
 
-## Contributing
-
-Contributions are welcome! Please feel free to submit a Pull Request.
-
 ## License
+Copyright (c) 2026 Meruga Varun
 
-This project is open source and available under the MIT License.
+All rights reserved.
+
+This source code may not be used, copied, modified, or distributed
+without explicit written permission from the repository owner(MerugaVarun).
 
 ## Support
 
-For support or questions, please open an issue on the GitHub repository.
+For support or questions, please contact the repo owner
 
 ---
 
